@@ -1495,48 +1495,53 @@ int B003CH5xxErase(void* dev, uint32_t addr, uint32_t len, int type) {
 	return ret;
 }
 
+// Reboots a running rv003usb sketch into the bootloader with the magic
+// feature report and waits for the bootloader (id) to appear. Sketches
+// use the rv003usb default 1209:D003 or, on the UIAPduino, 1209:D004.
+// A composite device (keyboard + mouse + WebHID) has several interfaces;
+// the report goes to the first one that accepts it, which on Windows is
+// the one that declares a feature report.
+static hid_device * RebootRv003usbApp( uint32_t id )
+{
+	static const unsigned short app_pids[] = { 0xd003, 0xd004 };
+	int sent = 0;
+	for( unsigned p = 0; p < sizeof( app_pids ) / sizeof( app_pids[0] ) && !sent; p++ )
+	{
+		struct hid_device_info * devs = hid_enumerate( 0x1209, app_pids[p] );
+		for( struct hid_device_info * cur = devs; cur && !sent; cur = cur->next )
+		{
+			hid_device * app = hid_open_path( cur->path );
+			if( !app ) continue;
+			fprintf( stderr, "Trying to reboot into bootloader (1209:%04x, interface %d)\n", app_pids[p], cur->interface_number );
+			uint8_t buffer[7] = { 0xfd, 0x12, 0x34, 0xaa, 0xbb, 0xcc, 0xdd };
+			if( hid_send_feature_report( app, buffer, sizeof( buffer ) ) >= 0 )	// Sending magic soft reboot command
+			{
+				fprintf( stderr, "Sent magic packet\n" );
+				sent = 1;
+			}
+			hid_close( app );
+		}
+		hid_free_enumeration( devs );
+	}
+	if( !sent ) return 0;
+
+	for( int i = 0; i < 5; i++ )
+	{
+		sleep( 1 );
+		hid_device * hd = hid_open( id>>16, id&0xFFFF, 0 );
+		if( hd ) return hd;
+	}
+	fprintf( stderr, "Error: no bootloader after the reboot (does the bootloader stay after a software reset?)\n" );
+	return 0;
+}
+
 void * TryInit_B003Fun(uint32_t id)
 {
 	hid_init();
 	fprintf( stderr, "VID:0x%04x, PID:0x%04x\n", id>>16, id&0xFFFF );
 	hid_device * hd = hid_open( id>>16, id&0xFFFF, 0); // third parameter is "serial"
-	if( !hd ) {
-		hd = hid_open(0x1209, 0xd003, 0);	//	Looking for default rv003usb device
-		if (!hd) {
-			return 0;
-		} else {
-			fprintf( stderr, "Trying to reboot into bootloader\n");
-			uint8_t buffer[7] = { 0xfd, 0x12, 0x34, 0xaa, 0xbb, 0xcc, 0xdd };
-			for( int i = 0; i < 7; i++ )
-			{
-				fprintf(stderr, "%02x ", buffer[i]);
-			}
-			fprintf(stderr, "\n");
-			hid_send_feature_report(hd, buffer, sizeof(buffer));	// Sending magic soft reboot command
-			fprintf( stderr, "Sent magic packet\n");
-			memset(buffer, 0, 7);
-			int r2 = hid_get_feature_report(hd, buffer, 7);
-			for( int i = 0; i < 7; i++ )
-			{
-				fprintf(stderr, "%02x ", buffer[i]);
-			}
-			fprintf(stderr, "\n");
-			// I wish we had a better way to know if target understands our magic command
-			if (r2 < 0) {
-				for (int i = 0; i < 5; i++) {
-					hd = hid_open( id>>16, id&0xFFFF, 0);
-					if (hd) break;
-					sleep(1);
-				}
-			}
-			else
-			{
-				return 0;
-			}
-			// hd = hid_open( id>>16, id&0xFFFF, 0);
-			if (!hd) return 0;
-		}
-	}
+	if( !hd ) hd = RebootRv003usbApp( id );
+	if( !hd ) return 0;
 
 	//extern int g_hidapiSuppress;
 	//g_hidapiSuppress = 1;  // Suppress errors for this device.  (don't do this yet)
