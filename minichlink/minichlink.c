@@ -68,7 +68,7 @@ void * MiniCHLinkInitAsDLL( struct MiniChlinkFunctions ** MCFO, const init_hints
 		}
 		else if( strcmp( specpgm, "b003boot" ) == 0 )
 		{
-			dev = TryInit_B003Fun(SimpleReadNumberInt(init_hints->serial_port, 0x1209b003));
+			dev = TryInit_B003Fun(SimpleReadNumberInt(init_hints->serial_port, 0x1209b003), init_hints->bootloader_wait_s);
 		}
 		else if( strcmp( specpgm, "ardulink" ) == 0 )
 		{
@@ -94,7 +94,7 @@ void * MiniCHLinkInitAsDLL( struct MiniChlinkFunctions ** MCFO, const init_hints
 		{
 			fprintf( stderr, "Found NHC-Link042 Programmer\n" );
 		}
-		else if ((dev = TryInit_B003Fun(SimpleReadNumberInt(init_hints->serial_port, 0x1209b003))))
+		else if ((dev = TryInit_B003Fun(SimpleReadNumberInt(init_hints->serial_port, 0x1209b003), init_hints->bootloader_wait_s)))
 		{
 			fprintf( stderr, "Found B003Fun Bootloader\n" );
 		}
@@ -172,6 +172,18 @@ int main( int argc, char ** argv )
 			i++;
 			if( i < argc )
 				hints.programmer_serial_number = argv[i];
+		}
+		else if( strncmp( v, "-W", 2 ) == 0 )
+		{
+			// "-W 30" as two arguments, or "-W30" / "-W 30" as one
+			const char * n = v + 2;
+			while( *n == ' ' ) n++;
+			if( !*n )
+			{
+				i++;
+				n = ( i < argc ) ? argv[i] : "0";
+			}
+			hints.bootloader_wait_s = SimpleReadNumberInt( n, 0 );
 		}
 	}
 
@@ -302,6 +314,13 @@ keep_going:
 				else
 					goto unimplemented;
 				break;
+			case 'W': // bootloader wait time (parsed previously)
+			{
+				const char * n = argchar + 2;
+				while( *n == ' ' ) n++;
+				if( !*n ) iarg += 1; // the value is the next argument
+				break;
+			}
 			case 'C': // For specifying programmer
 			case 'c':
 			case 'l': // programmer USB serial (parsed previously)
@@ -1093,6 +1112,7 @@ help:
 	fprintf( stderr, " -k Skip programmer initialization\n" );
 	fprintf( stderr, " -c [serial port for Ardulink, try /dev/ttyACM0 or COM11 etc] or [VID+PID of USB for b003boot, try 0x1209b003]\n" );
 	fprintf( stderr, " -C [specified programmer, eg. b003boot, ardulink, esp32s2chfun, funprog, isp, linke]\n" );
+	fprintf( stderr, " -W [seconds] b003boot: if the bootloader is not found, ask to enter it by hand and wait that long\n" );
 	fprintf( stderr, " -l [programmer USB serial; omit for default device selection]\n" );
 	fprintf( stderr, " -u Clear all code flash - by power off (also can unbrick)\n" );
 	fprintf( stderr, " -a Reboot into Halt\n" );

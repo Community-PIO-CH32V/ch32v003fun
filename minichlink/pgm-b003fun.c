@@ -1501,7 +1501,7 @@ int B003CH5xxErase(void* dev, uint32_t addr, uint32_t len, int type) {
 // A composite device (keyboard + mouse + WebHID) has several interfaces;
 // the report goes to the first one that accepts it, which on Windows is
 // the one that declares a feature report.
-static hid_device * RebootRv003usbApp( uint32_t id )
+static hid_device * RebootRv003usbApp( uint32_t id, int quiet )
 {
 	static const unsigned short app_pids[] = { 0xd003, 0xd004 };
 	int sent = 0;
@@ -1531,16 +1531,43 @@ static hid_device * RebootRv003usbApp( uint32_t id )
 		hid_device * hd = hid_open( id>>16, id&0xFFFF, 0 );
 		if( hd ) return hd;
 	}
-	fprintf( stderr, "Error: no bootloader after the reboot (does the bootloader stay after a software reset?)\n" );
+	if( quiet )
+		fprintf( stderr, "The sketch rebooted, but the bootloader did not stay (some only stay after a reset pin or power-on reset).\n" );
+	else
+		fprintf( stderr, "Error: no bootloader after the reboot (does the bootloader stay after a software reset?)\n" );
 	return 0;
 }
 
-void * TryInit_B003Fun(uint32_t id)
+// For -W: asks the user to enter the bootloader by hand and waits for it
+// to appear. A reset button alone is often not enough: on boards with a
+// fixed D- pull-up the host does not notice the reset, does not talk to
+// the bootloader, and the bootloader starts the sketch again.
+static hid_device * WaitForBootloader( uint32_t id, int wait_s )
+{
+	fprintf( stderr, "Bootloader %04x:%04x not found. Put the board into its bootloader now:\n"
+		"unplug it, then plug it back in while holding its bootloader/reset button.\n"
+		"Waiting up to %d s (Ctrl+C to cancel)...\n", id>>16, id&0xFFFF, wait_s );
+	for( int t = 0; t < wait_s * 10; t++ )
+	{
+		hid_device * hd = hid_open( id>>16, id&0xFFFF, 0 );
+		if( hd )
+		{
+			fprintf( stderr, "Found the bootloader.\n" );
+			return hd;
+		}
+		usleep( 100000 );
+	}
+	fprintf( stderr, "Error: no bootloader within %d s\n", wait_s );
+	return 0;
+}
+
+void * TryInit_B003Fun(uint32_t id, int wait_s)
 {
 	hid_init();
 	fprintf( stderr, "VID:0x%04x, PID:0x%04x\n", id>>16, id&0xFFFF );
 	hid_device * hd = hid_open( id>>16, id&0xFFFF, 0); // third parameter is "serial"
-	if( !hd ) hd = RebootRv003usbApp( id );
+	if( !hd ) hd = RebootRv003usbApp( id, wait_s > 0 );
+	if( !hd && wait_s > 0 ) hd = WaitForBootloader( id, wait_s );
 	if( !hd ) return 0;
 
 	//extern int g_hidapiSuppress;
