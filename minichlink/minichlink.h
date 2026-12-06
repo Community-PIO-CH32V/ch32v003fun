@@ -269,6 +269,7 @@ typedef struct {
 	};
 	const char * specific_programmer;
 	const char * programmer_serial_number; /* NULL or "" = no USB serial filter */
+	int bootloader_wait_s; /* b003boot: 0 = don't wait, else ask the user to enter the bootloader and wait this long */
 } init_hints_t;
 
 void * MiniCHLinkInitAsDLL(struct MiniChlinkFunctions ** MCFO, const init_hints_t* init_hints) DLLDECORATE;
@@ -279,7 +280,7 @@ void * TryInit_WCHLinkE(const init_hints_t * hints);
 void * TryInit_WCHISP(void);
 void * TryInit_ESP32S2CHFUN(const init_hints_t * hints);
 void * TryInit_NHCLink042(void);
-void * TryInit_B003Fun(uint32_t id);
+void * TryInit_B003Fun(uint32_t id, int wait_s);
 void * TryInit_Ardulink(const init_hints_t*);
 
 // Returns 0 if ok, populated, 1 if not populated.
