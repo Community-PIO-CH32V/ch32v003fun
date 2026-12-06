@@ -161,9 +161,15 @@ int main( int argc, char ** argv )
 		}
 		else if( strncmp( v, "-W", 2 ) == 0 )
 		{
-			i++;
-			if( i < argc )
-				hints.bootloader_wait_s = SimpleReadNumberInt( argv[i], 0 );
+			// "-W 30" as two arguments, or "-W30" / "-W 30" as one
+			const char * n = v + 2;
+			while( *n == ' ' ) n++;
+			if( !*n )
+			{
+				i++;
+				n = ( i < argc ) ? argv[i] : "0";
+			}
+			hints.bootloader_wait_s = SimpleReadNumberInt( n, 0 );
 		}
 	}
 
@@ -294,16 +300,22 @@ keep_going:
 				else
 					goto unimplemented;
 				break;
+			case 'W': // bootloader wait time (parsed previously)
+			{
+				const char * n = argchar + 2;
+				while( *n == ' ' ) n++;
+				if( !*n ) iarg += 1; // the value is the next argument
+				break;
+			}
 			case 'C': // For specifying programmer
 			case 'c':
 			case 'l': // programmer USB serial (parsed previously)
-			case 'W': // bootloader wait time (parsed previously)
 				// COM port or programmer argument already parsed previously
 				// we still need to skip the next argument
 				iarg+=1;
 				if( iarg >= argc )
 				{
-					fprintf( stderr, "-c/C/-l/-W argument required 2 arguments\n" );
+					fprintf( stderr, "-c/C/-l argument required 2 arguments\n" );
 					goto unimplemented;
 				}
 				break;
