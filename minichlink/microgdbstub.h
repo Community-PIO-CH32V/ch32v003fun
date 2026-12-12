@@ -225,7 +225,10 @@ void HandleGDBPacket( void * dev, char * data, int len )
 			SendReplyFull( "1" ); //Attached to an existing process.
 		else if( StringMatch( data, "Supported" ) ) // qXfer:threads:
 			SendReplyFull( "PacketSize=f000;hwbreak+;vContSupported+;qXfer:memory-map:read+;read+;QStartNoAckMode+" );
-		else if( StringMatch( data, "C") ) // Get Current Thread ID. (Can't be -1 or 0.  Those are special)
+		else if( data[0] == 'C' && data[1] == '#' ) // Get Current Thread ID. (Can't be -1 or 0.  Those are special)
+			// (only "qC" itself: "qCRC:addr,len" is not supported, and GDB
+			// reads the memory instead; answering it with "QC1" made
+			// compare-sections report every section as mismatched)
 			SendReplyFull( "QC1" );
 		else if( StringMatch( data, "fThreadInfo" ) )  // Query all active thread IDs (Can't be 0 or 1)
 			SendReplyFull( "m1" );
@@ -501,6 +504,7 @@ void HandleGDBPacket( void * dev, char * data, int len )
 		}
 		else if( StringMatch( data, "Kill" ) )   //vKill
 		{
+			RVHandleKillRequest( dev );
 			SendReplyFull( "OK" );
 			fprintf( stderr, "Received Kill command. Exiting\n" );
 			exit( 0 );
