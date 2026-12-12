@@ -665,19 +665,40 @@ static int LEConfigureReadProtection( void * d, int one_if_yes_protect )
 			return -1;
 		}
 
+	// The probe rewrites the option bytes with the USER byte given in the
+	// command. Keep the chip's own: besides the CH32V003's 0xF7 default it
+	// holds e.g. the flash/RAM split of the CH32V20x/V30x and the reset pin
+	// mode. The option bytes stay readable while the flash is protected.
+	uint8_t user = 0xf7;
+	uint32_t ob = 0;
+	if( iss->target_chip_type != CHIP_CH570 && MCF.ReadWord && MCF.ReadWord( d, 0x1FFFF800, &ob ) == 0 )
+	{
+		uint8_t u = (ob >> 16) & 0xff, nu = (ob >> 24) & 0xff;
+		if( (uint8_t)(u ^ nu) == 0xff ) user = u;
+		else fprintf( stderr, "Warning: USER option byte invalid (0x%08x), writing 0x%02x\n", (unsigned)ob, user );
+		// After a debug memory access the probe ignores the protect command
+		// until the chip is detached and attached again (wlink does the same).
+		uint8_t rbuff[64]; int transferred = 0;
+		wch_link_command( dev, "\x81\x0d\x01\xff", 4, 0, 0, 0 );
+		wch_link_command( dev, "\x81\x0d\x01\x02", 4, &transferred, rbuff, sizeof(rbuff) );
+	}
+
 	wch_link_command( dev, "\x81\x11\x01\x09", 4, 0, 0, 0 );
 
-	if( one_if_yes_protect )
-	{
-		if( iss->target_chip_type == CHIP_CH570 ) wch_link_multicommands( (libusb_device_handle *)dev, 2, 11, "\x81\x06\x07\x03\xff\xff\xff\xff\xff\xff\xff", 4, "\x81\x0b\x01\x01" );
-		else wch_link_multicommands( (libusb_device_handle *)dev, 2, 11, "\x81\x06\x08\x03\xf7\xff\xff\xff\xff\xff\xff", 4, "\x81\x0b\x01\x01" );
-	}
+	char cmd[11];
+	if( iss->target_chip_type == CHIP_CH570 )
+		memcpy( cmd, "\x81\x06\x07\x03\xff\xff\xff\xff\xff\xff\xff", 11 );
 	else
 	{
-		fprintf( stderr, "Disabling read protection\n" );
-		if( iss->target_chip_type == CHIP_CH570 ) wch_link_multicommands( (libusb_device_handle *)dev, 2, 11, "\x81\x06\x07\x02\xff\xff\xff\xff\xff\xff\xff", 4, "\x81\x0b\x01\x01" );
-		else wch_link_multicommands( (libusb_device_handle *)dev, 2, 11, "\x81\x06\x08\x02\xf7\xff\xff\xff\xff\xff\xff", 4, "\x81\x0b\x01\x01" );
+		memcpy( cmd, "\x81\x06\x08\x03\xf7\xff\xff\xff\xff\xff\xff", 11 );
+		cmd[4] = user;
 	}
+	if( !one_if_yes_protect )
+	{
+		fprintf( stderr, "Disabling read protection\n" );
+		cmd[3] = 0x02;
+	}
+	wch_link_multicommands( (libusb_device_handle *)dev, 2, 11, cmd, 4, "\x81\x0b\x01\x01" );
 	return 0;
 }
 

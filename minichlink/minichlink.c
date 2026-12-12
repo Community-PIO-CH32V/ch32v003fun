@@ -414,9 +414,10 @@ keep_going:
 				if( MCF.HaltMode ) MCF.HaltMode( dev, HALT_MODE_HALT_AND_RESET );
 				if( MCF.ConfigureReadProtection )
 				{
+					fprintf(stderr, "This will erase the flash entirely!\n");
+					// Without a terminal (IDE tasks, scripts) nobody can press Enter
 					if( StdinIsConsole() )
 					{
-						fprintf(stderr, "This will erase the flash entirely!\n");
 						fprintf(stderr, "Press Enter to proceed, Ctrl+C to abort.");
 						while(!IsKBHit());
 					}
