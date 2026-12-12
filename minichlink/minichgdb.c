@@ -84,6 +84,22 @@ void RVCommandEpilogue( void * dev )
 
 void RVCommandResetPart( void * dev , int mode)
 {
+	if( mode == HALT_MODE_HALT_AND_RESET || mode == HALT_MODE_REBOOT )
+	{
+		// The reset (ndmreset) also clears dcsr, and with it ebreakm: the
+		// software breakpoints in flash would then trap into the firmware's
+		// exception handler instead of halting the core. So reset into halt,
+		// enable the breakpoints again, and only then resume for "reset run".
+		MCF.HaltMode( dev, HALT_MODE_HALT_AND_RESET );
+		MCF.SetEnableBreakpoints( dev, 1, 0 );
+		RVCommandPrologue( dev );
+		shadow_running_state = 0;
+		if( mode == HALT_MODE_REBOOT )
+		{
+			RVDebugExec( dev, HALT_TYPE_CONTINUE, 0, 0 );
+		}
+		return;
+	}
 	MCF.HaltMode( dev, mode );
 	RVCommandPrologue( dev );
 }
@@ -539,7 +555,9 @@ int SetupGDBServer( void * dev )
 
 void RVHandleKillRequest( void * dev )
 {
-	// Do nothing.
+	// Take the software breakpoints out of flash and let the part run, as
+	// on a detach: otherwise the ebreaks stay in the firmware.
+	RVHandleDisconnect( dev );
 }
 
 
