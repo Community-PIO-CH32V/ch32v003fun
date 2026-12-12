@@ -374,6 +374,15 @@ void HandleGDBPacket( void * dev, char * data, int len )
 		if( ReadHex( &data, -1, &addr ) < 0 ) goto err;
 		if( *(data++) != ',' ) goto err;
 		if( ReadHex( &data, -1, &time ) < 0 ) goto err;
+		if( type > 1 )
+		{
+			// Watchpoints (2 = write, 3 = read, 4 = access) are not
+			// supported: the empty reply makes GDB use software watchpoints.
+			// RVHandleBreakpoint would have written an ebreak into the
+			// watched variable.
+			SendReplyFull( "" );
+			break;
+		}
 		if( RVHandleBreakpoint( dev, cmd == 'Z', addr ) == 0 )
 		{
 			SendReplyFull( "OK" );
