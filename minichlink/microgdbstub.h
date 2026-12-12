@@ -43,6 +43,7 @@ void RVHandleDisconnect( void * dev );
 void RVHandleGDBBreakRequest( void * dev );
 void RVHandleUnsolicitedGDBBreakRequest( void * dev );
 void RVHandleKillRequest( void * dev );
+const char * RVGetTargetXML( void * dev );
 int RVErase( void * dev, uint32_t memaddy, uint32_t length );
 int RVWriteFlash( void * dev, uint32_t memaddy, uint32_t length, uint8_t * payload );
 
@@ -224,8 +225,11 @@ void HandleGDBPacket( void * dev, char * data, int len )
 		if( StringMatch( data, "Attached" ) )
 			SendReplyFull( "1" ); //Attached to an existing process.
 		else if( StringMatch( data, "Supported" ) ) // qXfer:threads:
-			SendReplyFull( "PacketSize=f000;hwbreak+;vContSupported+;qXfer:memory-map:read+;read+;QStartNoAckMode+" );
-		else if( StringMatch( data, "C") ) // Get Current Thread ID. (Can't be -1 or 0.  Those are special)
+			SendReplyFull( "PacketSize=f000;hwbreak+;vContSupported+;qXfer:memory-map:read+;qXfer:features:read+;read+;QStartNoAckMode+" );
+		else if( data[0] == 'C' && data[1] == '#' ) // Get Current Thread ID. (Can't be -1 or 0.  Those are special)
+			// (only "qC" itself: "qCRC:addr,len" is not supported, and GDB
+			// reads the memory instead; answering it with "QC1" made
+			// compare-sections report every section as mismatched)
 			SendReplyFull( "QC1" );
 		else if( StringMatch( data, "fThreadInfo" ) )  // Query all active thread IDs (Can't be 0 or 1)
 			SendReplyFull( "m1" );
@@ -310,6 +314,29 @@ void HandleGDBPacket( void * dev, char * data, int len )
 			snprintf( map, mslen, MICROGDBSTUB_MEMORY_MAP, iss->flash_size, iss->sector_size, iss->ram_size );
 			SendReplyFull( map );
 		}
+		else if( StringMatch( data, "Xfer:features:read:target.xml:" ) )
+		{
+			// qXfer:features:read:target.xml:offset,length
+			uint32_t offset = 0, length = 0;
+			char * args = data + strlen( "Xfer:features:read:target.xml:" );
+			if( ReadHex( &args, -1, &offset ) < 0 || *(args++) != ',' || ReadHex( &args, -1, &length ) < 0 )
+				goto err;
+			const char * xml = RVGetTargetXML( dev );
+			int xmllen = strlen( xml );
+			if( (int)offset >= xmllen )
+			{
+				SendReplyFull( "l" );
+				break;
+			}
+			int n = xmllen - offset;
+			if( n > (int)length ) n = length;
+			if( n > 4000 ) n = 4000;
+			char reply[4002];
+			reply[0] = ( (int)offset + n < xmllen ) ? 'm' : 'l';
+			memcpy( reply + 1, xml + offset, n );
+			reply[n + 1] = 0;
+			SendReplyFull( reply );
+		}
 		else if( StringMatch( data, "Xfer:threads" ) )
 		{
 			static const char * emptyxml = "l<?xml version=\"1.0\"?>\n<threads>\n</threads>";
@@ -348,13 +375,16 @@ void HandleGDBPacket( void * dev, char * data, int len )
 	case 'k':
 		RVHandleKillRequest( dev ); // no reply.
 		break;
-	case 'P': // Set register
+	case 'P': // Set register: P<regno>=<value as bytes in target (little-endian) order>
 	{
 		uint32_t reg, value;
+		uint8_t b[4];
 		if( ReadHex( &data, -1, &reg ) < 0 ) goto err;
-		if( *(data++) != ',' ) goto err;
-		if( ReadHex( &data, -1, &value ) < 0 ) goto err;
-		RVWriteCPURegister( dev, reg, value );
+		if( *(data++) != '=' ) goto err;
+		if( DecodeHexToBytes( data, 8, b, 4 ) < 0 ) goto err;
+		value = b[0] | b[1] << 8 | b[2] << 16 | (uint32_t)b[3] << 24;
+		if( RVWriteCPURegister( dev, reg, value ) ) goto err;
+		SendReplyFull( "OK" );
 		break;
 	}
 	case 'Z': // set
@@ -368,6 +398,15 @@ void HandleGDBPacket( void * dev, char * data, int len )
 		if( ReadHex( &data, -1, &addr ) < 0 ) goto err;
 		if( *(data++) != ',' ) goto err;
 		if( ReadHex( &data, -1, &time ) < 0 ) goto err;
+		if( type > 1 )
+		{
+			// Watchpoints (2 = write, 3 = read, 4 = access) are not
+			// supported: the empty reply makes GDB use software watchpoints.
+			// RVHandleBreakpoint would have written an ebreak into the
+			// watched variable.
+			SendReplyFull( "" );
+			break;
+		}
 		if( RVHandleBreakpoint( dev, cmd == 'Z', addr ) == 0 )
 		{
 			SendReplyFull( "OK" );
@@ -388,7 +427,7 @@ void HandleGDBPacket( void * dev, char * data, int len )
 		uint8_t * pl = alloca( length_to_read * 2 );
 		if( RVReadMem( dev, address_to_read, pl, length_to_read ) < 0 )
 			goto err;
-		char * repl = alloca( length_to_read * 2 );
+		char * repl = alloca( length_to_read * 2 + 1 );
 		int i;
 		for( i = 0; i < length_to_read; i++ )
 		{
@@ -501,6 +540,7 @@ void HandleGDBPacket( void * dev, char * data, int len )
 		}
 		else if( StringMatch( data, "Kill" ) )   //vKill
 		{
+			RVHandleKillRequest( dev );
 			SendReplyFull( "OK" );
 			fprintf( stderr, "Received Kill command. Exiting\n" );
 			exit( 0 );
@@ -549,7 +589,7 @@ void HandleGDBPacket( void * dev, char * data, int len )
 		// Register Read (All regs)
 		int num_regs = RVGetNumRegisters( dev );
 
-		char cts[num_regs*8+1];
+		char cts[(num_regs+1)*8+1];
 		for( i = 0; i < num_regs+1; i++ )
 		{
 			uint32_t regret;
@@ -563,7 +603,7 @@ void HandleGDBPacket( void * dev, char * data, int len )
 	{
 		uint32_t regno;
 		// Register Read (Specific Reg)
-		if( ReadHex( &data, 2, &regno ) < 0 )
+		if( ReadHex( &data, -1, &regno ) < 0 ) // CSRs (65 + CSR number) have three digits
 			SendReplyFull( "E 10" );
 		else
 		{
