@@ -37,6 +37,18 @@ static void readCSR( void * dev, uint32_t csr );
 static int DefaultRebootIntoBootloader( void * dev );
 struct MiniChlinkFunctions MCF;
 
+// Whether IsKBHit() can see a key press. On Windows, _kbhit() needs a console:
+// it never fires for pipes, files or NUL (which isatty() takes for a terminal).
+static int StdinIsConsole( void )
+{
+#if defined(WINDOWS) || defined(WIN32) || defined(_WIN32)
+	DWORD mode;
+	return GetConsoleMode( GetStdHandle( STD_INPUT_HANDLE ), &mode ) != 0;
+#else
+	return isatty( fileno(stdin) );
+#endif
+}
+
 void * MiniCHLinkInitAsDLL( struct MiniChlinkFunctions ** MCFO, const init_hints_t* init_hints )
 {
 	void * dev = 0;
@@ -401,8 +413,12 @@ keep_going:
 				if( MCF.ConfigureReadProtection )
 				{
 					fprintf(stderr, "This will erase the flash entirely!\n");
-					fprintf(stderr, "Press Enter to proceed, Ctrl+C to abort.");
-					while(!IsKBHit());
+					// Without a terminal (IDE tasks, scripts) nobody can press Enter
+					if( StdinIsConsole() )
+					{
+						fprintf(stderr, "Press Enter to proceed, Ctrl+C to abort.");
+						while(!IsKBHit());
+					}
 					// TODO: revert after testing
 					MCF.ConfigureReadProtection( dev, 0 );
 				}
