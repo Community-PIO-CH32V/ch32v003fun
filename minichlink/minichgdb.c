@@ -163,6 +163,93 @@ void RVNetPoll(void * dev )
 	}
 }
 
+// CSRs for GDB's "org.gnu.gdb.riscv.csr" feature. GDB numbers them
+// 65 + CSR number. The QingKe V2 (the RV32E cores, e.g. CH32V003) has no
+// mtval, gintenr or corecfgr (QingKe V2 processor manual V1.3, table 7-1;
+// V3/V4/V5 have them). Its debug module reads absent CSRs as 0 without a
+// command error, so they can't be probed: not_on_rv32e leaves them out.
+#define GDB_FIRST_CSR_REGNUM 65
+static const struct { const char * name; uint16_t csr; uint8_t not_on_rv32e; } gdb_csrs[] = {
+	{ "mstatus", 0x300, 0 }, { "misa", 0x301, 0 }, { "mtvec", 0x305, 0 },
+	{ "mscratch", 0x340, 0 }, { "mepc", 0x341, 0 }, { "mcause", 0x342, 0 },
+	{ "mtval", 0x343, 1 },
+	// QingKe (WCH) CSRs: interrupt system control, global interrupt enable,
+	// core configuration
+	{ "intsyscr", 0x804, 0 }, { "gintenr", 0x800, 1 }, { "corecfgr", 0xbc0, 1 },
+};
+#define GDB_NUM_CSRS ((int)(sizeof(gdb_csrs)/sizeof(gdb_csrs[0])))
+
+// Read or write a CSR with an abstract command, and report the command error
+// (cmderr): a CSR the core doesn't have must not return stale DATA0.
+static int RVAccessCSR( void * dev, uint16_t csr, uint32_t * value, int write )
+{
+	struct InternalState * iss = (struct InternalState*)(((struct ProgrammerStructBase*)dev)->internal);
+	uint32_t abstractcs = 0;
+	MCF.WriteReg32( dev, DMABSTRACTAUTO, 0x00000000 ); // Disable autoexec.
+	iss->statetag = STTAG( "CSRA" );
+	if( write ) MCF.WriteReg32( dev, DMDATA0, *value );
+	MCF.WriteReg32( dev, DMCOMMAND, ( write ? 0x00230000 : 0x00220000 ) | csr );
+	if( MCF.ReadReg32( dev, DMABSTRACTCS, &abstractcs ) ) return -5;
+	if( abstractcs & 0x700 )
+	{
+		MCF.WriteReg32( dev, DMABSTRACTCS, 0x700 ); // Clear cmderr.
+		return -1;
+	}
+	if( !write && MCF.ReadReg32( dev, DMDATA0, value ) ) return -5;
+	return 0;
+}
+
+static char gdb_target_xml[4096];
+
+// The target description: the x registers (16 on RV32E, 32 otherwise), pc and
+// the readable CSRs. Built once, at the first request.
+const char * RVGetTargetXML( void * dev )
+{
+	static const char * xnames[32] = { "zero", "ra", "sp", "gp", "tp", "t0", "t1", "t2",
+		"fp", "s1", "a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7", "s2", "s3", "s4", "s5",
+		"s6", "s7", "s8", "s9", "s10", "s11", "t3", "t4", "t5", "t6" };
+	struct InternalState * iss = (struct InternalState*)(((struct ProgrammerStructBase*)dev)->internal);
+	if( gdb_target_xml[0] ) return gdb_target_xml;
+
+	if( shadow_running_state )
+	{
+		MCF.HaltMode( dev, 5 );
+		RVCommandPrologue( dev );
+		shadow_running_state = 0;
+	}
+
+	char * p = gdb_target_xml;
+	char * end = gdb_target_xml + sizeof( gdb_target_xml );
+	int i;
+	p += snprintf( p, end - p, "<?xml version=\"1.0\"?><!DOCTYPE target SYSTEM \"gdb-target.dtd\">"
+		"<target version=\"1.0\"><architecture>riscv:rv32</architecture>"
+		"<feature name=\"org.gnu.gdb.riscv.cpu\">" );
+	for( i = 0; i < iss->nr_registers_for_debug && i < 32; i++ )
+		p += snprintf( p, end - p, "<reg name=\"%s\" bitsize=\"32\" regnum=\"%d\"%s/>",
+			xnames[i], i, ( i == 1 || i == 8 ) ? "" : ( i == 2 ? " type=\"data_ptr\"" : " type=\"int\"" ) );
+	p += snprintf( p, end - p, "<reg name=\"pc\" bitsize=\"32\" regnum=\"32\" type=\"code_ptr\"/>"
+		"</feature><feature name=\"org.gnu.gdb.riscv.csr\">" );
+	for( i = 0; i < GDB_NUM_CSRS; i++ )
+	{
+		uint32_t v;
+		if( gdb_csrs[i].not_on_rv32e && iss->nr_registers_for_debug == 16 ) continue;
+		if( RVAccessCSR( dev, gdb_csrs[i].csr, &v, 0 ) ) continue; // command error: not there
+		p += snprintf( p, end - p, "<reg name=\"%s\" bitsize=\"32\" regnum=\"%d\" group=\"system\"/>",
+			gdb_csrs[i].name, GDB_FIRST_CSR_REGNUM + gdb_csrs[i].csr );
+	}
+	snprintf( p, end - p, "</feature></target>" );
+	return gdb_target_xml;
+}
+
+static int RVIsDescribedCSR( int regno )
+{
+	int i;
+	for( i = 0; i < GDB_NUM_CSRS; i++ )
+		if( GDB_FIRST_CSR_REGNUM + gdb_csrs[i].csr == regno ) return 1;
+	return 0;
+}
+
+
 int RVGetNumRegisters( void * dev )
 {
 	struct InternalState * iss = (struct InternalState*)(((struct ProgrammerStructBase*)dev)->internal);
@@ -180,6 +267,9 @@ int RVReadCPURegister( void * dev, int regno, uint32_t * regret )
 		RVCommandPrologue( dev );
 		shadow_running_state = 0;
 	}
+
+	if( RVIsDescribedCSR( regno ) )
+		return RVAccessCSR( dev, regno - GDB_FIRST_CSR_REGNUM, regret, 0 );
 
 	if( nrregs == 16 )
 	{
@@ -207,6 +297,9 @@ int RVWriteCPURegister( void * dev, int regno, uint32_t value )
 		RVCommandPrologue( dev );
 		shadow_running_state = 0;
 	}
+
+	if( RVIsDescribedCSR( regno ) )
+		return RVAccessCSR( dev, regno - GDB_FIRST_CSR_REGNUM, &value, 1 );
 
 	if( nrregs == 16 )
 	{

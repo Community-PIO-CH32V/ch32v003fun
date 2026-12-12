@@ -43,6 +43,7 @@ void RVHandleDisconnect( void * dev );
 void RVHandleGDBBreakRequest( void * dev );
 void RVHandleUnsolicitedGDBBreakRequest( void * dev );
 void RVHandleKillRequest( void * dev );
+const char * RVGetTargetXML( void * dev );
 int RVErase( void * dev, uint32_t memaddy, uint32_t length );
 int RVWriteFlash( void * dev, uint32_t memaddy, uint32_t length, uint8_t * payload );
 
@@ -224,7 +225,7 @@ void HandleGDBPacket( void * dev, char * data, int len )
 		if( StringMatch( data, "Attached" ) )
 			SendReplyFull( "1" ); //Attached to an existing process.
 		else if( StringMatch( data, "Supported" ) ) // qXfer:threads:
-			SendReplyFull( "PacketSize=f000;hwbreak+;vContSupported+;qXfer:memory-map:read+;read+;QStartNoAckMode+" );
+			SendReplyFull( "PacketSize=f000;hwbreak+;vContSupported+;qXfer:memory-map:read+;qXfer:features:read+;read+;QStartNoAckMode+" );
 		else if( data[0] == 'C' && data[1] == '#' ) // Get Current Thread ID. (Can't be -1 or 0.  Those are special)
 			// (only "qC" itself: "qCRC:addr,len" is not supported, and GDB
 			// reads the memory instead; answering it with "QC1" made
@@ -312,6 +313,29 @@ void HandleGDBPacket( void * dev, char * data, int len )
 			struct InternalState * iss = (struct InternalState*)(((struct ProgrammerStructBase*)dev)->internal);
 			snprintf( map, mslen, MICROGDBSTUB_MEMORY_MAP, iss->flash_size, iss->sector_size, iss->ram_size );
 			SendReplyFull( map );
+		}
+		else if( StringMatch( data, "Xfer:features:read:target.xml:" ) )
+		{
+			// qXfer:features:read:target.xml:offset,length
+			uint32_t offset = 0, length = 0;
+			char * args = data + strlen( "Xfer:features:read:target.xml:" );
+			if( ReadHex( &args, -1, &offset ) < 0 || *(args++) != ',' || ReadHex( &args, -1, &length ) < 0 )
+				goto err;
+			const char * xml = RVGetTargetXML( dev );
+			int xmllen = strlen( xml );
+			if( (int)offset >= xmllen )
+			{
+				SendReplyFull( "l" );
+				break;
+			}
+			int n = xmllen - offset;
+			if( n > (int)length ) n = length;
+			if( n > 4000 ) n = 4000;
+			char reply[4002];
+			reply[0] = ( (int)offset + n < xmllen ) ? 'm' : 'l';
+			memcpy( reply + 1, xml + offset, n );
+			reply[n + 1] = 0;
+			SendReplyFull( reply );
 		}
 		else if( StringMatch( data, "Xfer:threads" ) )
 		{
@@ -579,7 +603,7 @@ void HandleGDBPacket( void * dev, char * data, int len )
 	{
 		uint32_t regno;
 		// Register Read (Specific Reg)
-		if( ReadHex( &data, 2, &regno ) < 0 )
+		if( ReadHex( &data, -1, &regno ) < 0 ) // CSRs (65 + CSR number) have three digits
 			SendReplyFull( "E 10" );
 		else
 		{
