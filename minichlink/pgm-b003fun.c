@@ -993,9 +993,17 @@ static int B003FunBlockWrite( void * dev, uint32_t address_to_write, const uint8
 
 		uint32_t left_to_write = len;
 		uint32_t data_pos = 0;
+		// Only whole flash pages: a chunk that ends inside a page (the scratchpad's data
+		// size is not always a multiple of it) corrupts all pages written after it.
+		uint32_t max_len = eps->scratchpad_data_size - eps->scratchpad_data_size % iss->sector_size;
+		if( max_len == 0 )
+		{
+			fprintf( stderr, "Error: the bootloader's scratchpad is smaller than a flash page\n" );
+			return -10;
+		}
 		while( data_pos < len )
 		{
-			int current_len = (left_to_write > eps->scratchpad_data_size)?eps->scratchpad_data_size:left_to_write;
+			int current_len = (left_to_write > max_len)?max_len:left_to_write;
 			ResetOp( eps );
 			if ( iss->target_chip_type == CHIP_CH32V20x || iss->target_chip_type == CHIP_CH32V30x )
 			{
