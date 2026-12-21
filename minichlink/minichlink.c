@@ -3196,6 +3196,10 @@ static int DefaultHaltMode( void * dev, int mode )
 		MCF.WriteReg32( dev, DMSHDWCFGR, 0x5aa50000 | (1<<10) ); // Shadow Config Reg
 		MCF.WriteReg32( dev, DMCFGR, 0x5aa50000 | (1<<10) ); // CFGR (1<<10 == Allow output from slave)
 
+		// Clear the old halt request (and resume request) first. With it still set,
+		// the CH32V006 (QingKe V2C) halts again before it has executed an instruction,
+		// so single steps never moved the PC.
+		MCF.WriteReg32( dev, DMCONTROL, 0x00000001 );
 		MCF.WriteReg32( dev, DMCONTROL, 0x40000001 ); // resumereq
 		MCF.FlushLLCommands( dev );
 		break;
